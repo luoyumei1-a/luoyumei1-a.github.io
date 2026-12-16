@@ -1,23 +1,36 @@
-from scholarly import scholarly
-import jsonpickle
 import json
-from datetime import datetime
-import os
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
 
-author: dict = scholarly.search_author_id('nOMD2YIAAAAJ')
-scholarly.fill(author, sections=['basics', 'indices', 'counts', 'publications'])
-name = author['name']
-author['updated'] = str(datetime.now())
-author['publications'] = {v['author_pub_id']:v for v in author['publications']}
-print(json.dumps(author, indent=2))
-os.makedirs('results', exist_ok=True)
-with open(f'results/gs_data.json', 'w') as outfile:
-    json.dump(author, outfile, ensure_ascii=False)
+from scholarly import scholarly
+from scholarly.data_types import AuthorSource
 
-shieldio_data = {
-  "schemaVersion": 1,
-  "label": "citations",
-  "message": f"{author['citedby']}",
+# Request all four sections together. search_author_id() would fetch the
+# same public profile once for basics and then again for the other sections.
+logging.basicConfig(format="%(levelname)s: %(message)s")
+scholarly.set_logger(True)
+author = scholarly.fill(
+    {
+        "container_type": "Author",
+        "scholar_id": "nOMD2YIAAAAJ",
+        "source": AuthorSource.AUTHOR_PROFILE_PAGE,
+        "filled": [],
+    },
+    sections=["basics", "indices", "counts", "publications"],
+)
+author["updated"] = str(datetime.now(timezone.utc).replace(tzinfo=None))
+author["publications"] = {
+    paper["author_pub_id"]: paper for paper in author["publications"]
 }
-with open(f'results/gs_data_shieldsio.json', 'w') as outfile:
-    json.dump(shieldio_data, outfile, ensure_ascii=False)
+badge = {
+    "schemaVersion": 1,
+    "label": "citations",
+    "message": str(author["citedby"]),
+}
+
+results = Path("results")
+results.mkdir(exist_ok=True)
+for filename, payload in (("gs_data.json", author), ("gs_data_shieldsio.json", badge)):
+    (results / filename).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+print(f"{author['name']}: {author['citedby']} citations")
