@@ -1,31 +1,74 @@
 name: Get Citation Data
 
-on: 
- page_build: 
- schedule:
-  - cron:  '0 8 * * *'
- workflow_dispatch:
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/google_scholar_crawler.yaml'
+      - 'google_scholar_crawler/**'
 
+permissions:
+  contents: write
+
+concurrency:
+  group: google-scholar-stats
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-    - uses: actions/checkout@v2
-    - name: Install Reqs
-      run: |
-        sudo apt-get install python3-setuptools
-    - name: Run
-      run: |
-        cd ./google_scholar_crawler
-        pip3 install -r requirements.txt
-        python3 main.py
-        cd ./results
-        git init
-        git config --local user.name "${GITHUB_ACTOR}"
-        export remote_repo="https://${GITHUB_ACTOR}:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"
-        git add *.json
-        git commit -m "Updated Citation Data"
-        git push "${remote_repo}" HEAD:google-scholar-stats --force
-      env: 
-        GOOGLE_SCHOLAR_ID: ${{ secrets.GOOGLE_SCHOLAR_ID }}
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install crawler dependencies
+        working-directory: google_scholar_crawler
+        run: |
+          # scholarly 1.5.1 imports bibtexparser.bibdatabase, removed in v2.
+          python -m pip install -r requirements.txt bibtexparser==1.4.3 setuptools==80.9.0
+          python -c 'from scholarly import scholarly'
+
+      - name: Fetch and validate Google Scholar citations
+        working-directory: google_scholar_crawler
+        run: |
+          timeout 5m python -u main.py
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path("results/gs_data.json").read_text())
+          badge = json.loads(Path("results/gs_data_shieldsio.json").read_text())
+          total = data.get("citedby")
+          if data.get("scholar_id") != "nOMD2YIAAAAJ":
+              raise ValueError("Unexpected Scholar profile")
+          if type(total) is not int or total <= 0 or not data.get("publications"):
+              raise ValueError("Incomplete Scholar response, keeping previous data")
+          if badge.get("message") != str(total):
+              raise ValueError("Badge and profile counts disagree")
+          print(f"Validated {total} citations")
+          PY
+
+      - name: Check out the existing data branch
+        uses: actions/checkout@v6
+        with:
+          ref: google-scholar-stats
+          path: stats
+
+      - name: Publish both files together
+        working-directory: stats
+        run: |
+          cp ../google_scholar_crawler/results/{gs_data,gs_data_shieldsio}.json .
+          git add -- gs_data.json gs_data_shieldsio.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update Google Scholar citations'
+          git push origin HEAD:google-scholar-stats
